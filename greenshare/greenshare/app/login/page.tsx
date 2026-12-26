@@ -1,10 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { signInWithEmailAndPassword } from "firebase/auth";
-import { auth } from "../../lib/firebase";
+import { signInWithEmailAndPassword, signOut } from "firebase/auth";
+import { doc, getDocFromServer } from "firebase/firestore";
+import { auth, db } from "../../lib/firebase";
+import { useRouter } from "next/navigation";
 
 export default function LoginPage() {
+  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -15,6 +18,8 @@ export default function LoginPage() {
     setLoading(true);
     setMessage("");
 
+    let authenticated = false;
+
     try {
       const result = await signInWithEmailAndPassword(
         auth,
@@ -22,9 +27,36 @@ export default function LoginPage() {
         password
       );
 
-      setMessage(`Welcome, ${result.user.email}!`);
+      authenticated = true;
+
+      const userRef = doc(db, "users", result.user.uid);
+      const userSnapshot = await getDocFromServer(userRef);
+
+      if (!userSnapshot.exists()) {
+        await signOut(auth);
+        setMessage("No GreenShare user profile found.");
+        return;
+      }
+
+      const profile = userSnapshot.data();
+
+      if (profile.role !== "admin" && profile.role !== "worker") {
+        await signOut(auth);
+        setMessage("Invalid user role.");
+        return;
+      }
+
+      router.replace(
+        profile.role === "admin" ? "/admin" : "/worker"
+      );
+
     } catch {
-      setMessage("Login failed. Check your credentials.");
+      if (authenticated) {
+        await signOut(auth).catch(() => undefined);
+        setMessage("Unable to verify your user profile.");
+      } else {
+        setMessage("Login failed. Check your credentials.");
+      }
     } finally {
       setLoading(false);
     }
