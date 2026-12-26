@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { doc, getDocFromServer } from "firebase/firestore";
 import { auth, db } from "../../lib/firebase";
+import EquipmentCatalogue from "./EquipmentCatalogue";
 
 type Role = "admin" | "worker";
 
@@ -117,6 +118,7 @@ export default function RoleDashboard({
             </h2>
 
             <p>Welcome, {name}!</p>
+            {requiredRole === "worker" && <EquipmentCatalogue />}
           </>
         )}
       </section>
