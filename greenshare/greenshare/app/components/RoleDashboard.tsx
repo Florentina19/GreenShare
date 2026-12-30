@@ -9,6 +9,7 @@ import { auth, db } from "../../lib/firebase";
 import EquipmentCatalogue from "./EquipmentCatalogue";
 import MyReservations from "./MyReservations";
 import AdminReservations from "./AdminReservations";
+import AdminLocations from "./AdminLocations";
 
 type Role = "admin" | "worker";
 
@@ -74,7 +75,10 @@ export default function RoleDashboard({
           }
 
           if (!userSnapshot.exists()) {
-            setError("Your user profile could not be found.");
+            setError(
+              "Your user profile could not be found."
+            );
+
             setLoading(false);
             return;
           }
@@ -330,6 +334,8 @@ export default function RoleDashboard({
         {profile.role === "admin" && (
           <>
             <AdminReservations />
+
+            <AdminLocations />
           </>
         )}
 
