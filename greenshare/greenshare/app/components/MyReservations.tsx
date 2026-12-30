@@ -246,6 +246,23 @@ export default function MyReservations() {
         return;
       }
 
+      setReservations((previous) =>
+        previous
+          .filter(
+            (item) =>
+              item.id !== reservation.id &&
+              item.id !== result.reservationId
+          )
+          .concat({
+            ...reservation,
+            id: result.reservationId,
+            date: editDate,
+            quantity: quantity,
+            updatedAt: Date.now(),
+          })
+          .sort((a, b) => b.createdAt - a.createdAt)
+      );
+
       setEditingId(null);
 
       setSuccess(

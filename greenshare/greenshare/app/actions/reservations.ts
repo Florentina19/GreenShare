@@ -18,6 +18,72 @@ type CancellationResult =
   | { ok: true }
   | { ok: false; message: string };
 
+type Stock = {
+  available: number;
+  capacity: number;
+};
+
+// ======================================================
+// VALIDATION HELPERS
+// ======================================================
+
+function validEquipmentId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(value)
+  );
+}
+
+function validReservationId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[a-f0-9]{64}$/.test(value)
+  );
+}
+
+function validQuantity(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 1
+  );
+}
+
+function validStock(stock: Stock): boolean {
+  return (
+    Number.isSafeInteger(stock.available) &&
+    Number.isSafeInteger(stock.capacity) &&
+    stock.available >= 0 &&
+    stock.capacity >= 0 &&
+    stock.available <= stock.capacity
+  );
+}
+
+function createReservationId(
+  workerId: string,
+  equipmentId: string,
+  date: string
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([workerId, equipmentId, date]))
+    .digest("hex");
+}
+
+async function authenticate(
+  idToken: string
+): Promise<string | null> {
+  try {
+    const decodedToken = await adminAuth.verifyIdToken(
+      idToken,
+      true
+    );
+
+    return decodedToken.uid;
+  } catch {
+    return null;
+  }
+}
+
 // ======================================================
 // CREATE RESERVATION
 // ======================================================
@@ -28,40 +94,41 @@ export async function reserveEquipment(
   date: string,
   quantity: number
 ): Promise<ReservationResult> {
-  if (
-    typeof equipmentId !== "string" ||
-    !/^[a-zA-Z0-9_-]{1,128}$/.test(equipmentId)
-  ) {
-    return { ok: false, message: "Invalid equipment." };
+  if (!validEquipmentId(equipmentId)) {
+    return {
+      ok: false,
+      message: "Invalid equipment.",
+    };
   }
 
   if (!allowedDates.includes(date)) {
-    return { ok: false, message: "Invalid borrowing date." };
+    return {
+      ok: false,
+      message: "Invalid borrowing date.",
+    };
   }
 
-  if (!Number.isSafeInteger(quantity) || quantity < 1) {
-    return { ok: false, message: "Invalid quantity." };
+  if (!validQuantity(quantity)) {
+    return {
+      ok: false,
+      message: "Invalid quantity.",
+    };
   }
 
-  let uid: string;
+  const uid = await authenticate(idToken);
 
-  try {
-    const decodedToken = await adminAuth.verifyIdToken(
-      idToken,
-      true
-    );
-
-    uid = decodedToken.uid;
-  } catch {
+  if (!uid) {
     return {
       ok: false,
       message: "Please sign in again.",
     };
   }
 
-  const reservationId = createHash("sha256")
-    .update(JSON.stringify([uid, equipmentId, date]))
-    .digest("hex");
+  const reservationId = createReservationId(
+    uid,
+    equipmentId,
+    date
+  );
 
   const userRef = adminDb.collection("users").doc(uid);
 
@@ -82,6 +149,7 @@ export async function reserveEquipment(
       async (transaction) => {
         const user = await transaction.get(userRef);
 
+        // Only workers can create reservations.
         if (user.data()?.role !== "worker") {
           return {
             ok: false,
@@ -106,8 +174,8 @@ export async function reserveEquipment(
           };
         }
 
-        // Allow rebooking only if the previous reservation
-        // was cancelled.
+        // Allow previously cancelled reservations
+        // to be booked again.
         if (
           existingReservation.exists &&
           existingReservation.data()?.status !== "cancelled"
@@ -123,11 +191,10 @@ export async function reserveEquipment(
         const stock = availability.data()!;
 
         if (
-          !Number.isSafeInteger(stock.available) ||
-          !Number.isSafeInteger(stock.capacity) ||
-          stock.available < 0 ||
-          stock.capacity < 0 ||
-          stock.available > stock.capacity
+          !validStock({
+            available: stock.available,
+            capacity: stock.capacity,
+          })
         ) {
           return {
             ok: false,
@@ -166,8 +233,6 @@ export async function reserveEquipment(
         };
 
         if (existingReservation.exists) {
-          // Replace the cancelled reservation with
-          // a new active reservation.
           transaction.set(
             reservationRef,
             reservationData
@@ -203,32 +268,24 @@ export async function reserveEquipment(
 
 // ======================================================
 // CANCEL RESERVATION
+// Workers: own reservations only.
+// Administrators: any reservation.
 // ======================================================
 
 export async function cancelReservation(
   idToken: string,
   reservationId: string
 ): Promise<CancellationResult> {
-  if (
-    typeof reservationId !== "string" ||
-    !/^[a-f0-9]{64}$/.test(reservationId)
-  ) {
+  if (!validReservationId(reservationId)) {
     return {
       ok: false,
       message: "Invalid reservation.",
     };
   }
 
-  let uid: string;
+  const uid = await authenticate(idToken);
 
-  try {
-    const decodedToken = await adminAuth.verifyIdToken(
-      idToken,
-      true
-    );
-
-    uid = decodedToken.uid;
-  } catch {
+  if (!uid) {
     return {
       ok: false,
       message: "Please sign in again.",
@@ -250,11 +307,13 @@ export async function cancelReservation(
           reservationRef
         );
 
-        // Verify the worker role.
-        if (user.data()?.role !== "worker") {
+        const role = user.data()?.role;
+
+        if (role !== "worker" && role !== "admin") {
           return {
             ok: false,
-            message: "Only workers can cancel reservations.",
+            message:
+              "You are not authorised to manage reservations.",
           };
         }
 
@@ -267,16 +326,16 @@ export async function cancelReservation(
 
         const data = reservation.data()!;
 
-        // Workers can only cancel their own reservations.
-        if (data.workerId !== uid) {
+        // Administrators can cancel any reservation.
+        // Workers can only cancel their own.
+        if (role !== "admin" && data.workerId !== uid) {
           return {
             ok: false,
-            message: "You cannot cancel this reservation.",
+            message: "You cannot manage this reservation.",
           };
         }
 
-        // Prevent repeated cancellation from restoring
-        // equipment availability more than once.
+        // Idempotency: prevent double stock restoration.
         if (data.status === "cancelled") {
           return { ok: true };
         }
@@ -288,13 +347,10 @@ export async function cancelReservation(
           };
         }
 
-        // Validate stored reservation data.
         if (
-          typeof data.equipmentId !== "string" ||
-          !/^[a-zA-Z0-9_-]{1,128}$/.test(data.equipmentId) ||
+          !validEquipmentId(data.equipmentId) ||
           !allowedDates.includes(data.date) ||
-          !Number.isSafeInteger(data.quantity) ||
-          data.quantity < 1
+          !validQuantity(data.quantity)
         ) {
           return {
             ok: false,
@@ -321,14 +377,11 @@ export async function cancelReservation(
 
         const stock = availability.data()!;
 
-        // Ensure restored availability cannot exceed
-        // the original equipment capacity.
         if (
-          !Number.isSafeInteger(stock.available) ||
-          !Number.isSafeInteger(stock.capacity) ||
-          stock.available < 0 ||
-          stock.capacity < 0 ||
-          stock.available > stock.capacity ||
+          !validStock({
+            available: stock.available,
+            capacity: stock.capacity,
+          }) ||
           data.quantity > stock.capacity - stock.available
         ) {
           return {
@@ -340,15 +393,17 @@ export async function cancelReservation(
         const restoredAvailability =
           stock.available + data.quantity;
 
-        // Restore equipment stock.
+        // Restore the reserved equipment quantity.
         transaction.update(availabilityRef, {
           available: restoredAvailability,
         });
 
-        // Mark the reservation as cancelled.
+        // Record cancellation and responsible user.
         transaction.update(reservationRef, {
           status: "cancelled",
           cancelledAt: FieldValue.serverTimestamp(),
+          cancelledBy: uid,
+          cancelledByRole: role,
         });
 
         return { ok: true };
@@ -367,39 +422,44 @@ export async function cancelReservation(
 
 // ======================================================
 // UPDATE RESERVATION
+// Workers: own reservations only.
+// Administrators: any reservation.
 // ======================================================
+
 export async function updateReservation(
   idToken: string,
   reservationId: string,
   newDate: string,
   newQuantity: number
 ): Promise<ReservationResult> {
-  if (
-    typeof reservationId !== "string" ||
-    !/^[a-f0-9]{64}$/.test(reservationId)
-  ) {
-    return { ok: false, message: "Invalid reservation." };
+  if (!validReservationId(reservationId)) {
+    return {
+      ok: false,
+      message: "Invalid reservation.",
+    };
   }
 
   if (!allowedDates.includes(newDate)) {
-    return { ok: false, message: "Invalid borrowing date." };
+    return {
+      ok: false,
+      message: "Invalid borrowing date.",
+    };
   }
 
-  if (!Number.isSafeInteger(newQuantity) || newQuantity < 1) {
-    return { ok: false, message: "Invalid quantity." };
+  if (!validQuantity(newQuantity)) {
+    return {
+      ok: false,
+      message: "Invalid quantity.",
+    };
   }
 
-  let uid: string;
+  const uid = await authenticate(idToken);
 
-  try {
-    const decodedToken = await adminAuth.verifyIdToken(
-      idToken,
-      true
-    );
-
-    uid = decodedToken.uid;
-  } catch {
-    return { ok: false, message: "Please sign in again." };
+  if (!uid) {
+    return {
+      ok: false,
+      message: "Please sign in again.",
+    };
   }
 
   const userRef = adminDb.collection("users").doc(uid);
@@ -412,12 +472,18 @@ export async function updateReservation(
     return await adminDb.runTransaction<ReservationResult>(
       async (transaction) => {
         const user = await transaction.get(userRef);
-        const reservation = await transaction.get(reservationRef);
 
-        if (user.data()?.role !== "worker") {
+        const reservation = await transaction.get(
+          reservationRef
+        );
+
+        const role = user.data()?.role;
+
+        if (role !== "worker" && role !== "admin") {
           return {
             ok: false,
-            message: "Only workers can edit reservations.",
+            message:
+              "You are not authorised to manage reservations.",
           };
         }
 
@@ -430,10 +496,12 @@ export async function updateReservation(
 
         const data = reservation.data()!;
 
-        if (data.workerId !== uid) {
+        // Administrators can edit any reservation.
+        // Workers can only edit their own.
+        if (role !== "admin" && data.workerId !== uid) {
           return {
             ok: false,
-            message: "You cannot edit this reservation.",
+            message: "You cannot manage this reservation.",
           };
         }
 
@@ -445,17 +513,22 @@ export async function updateReservation(
         }
 
         if (
-          typeof data.equipmentId !== "string" ||
-          !/^[a-zA-Z0-9_-]{1,128}$/.test(data.equipmentId) ||
+          typeof data.workerId !== "string" ||
+          !data.workerId ||
+          !validEquipmentId(data.equipmentId) ||
+          typeof data.equipmentName !== "string" ||
+          typeof data.locationId !== "string" ||
           !allowedDates.includes(data.date) ||
-          !Number.isSafeInteger(data.quantity) ||
-          data.quantity < 1
+          !validQuantity(data.quantity)
         ) {
           return {
             ok: false,
             message: "Invalid reservation data.",
           };
         }
+
+        // Preserve the original worker's identity.
+        const originalWorkerId = data.workerId;
 
         const equipmentRef = adminDb
           .collection("equipment")
@@ -476,24 +549,12 @@ export async function updateReservation(
         if (!oldAvailability.exists) {
           return {
             ok: false,
-            message: "Original equipment availability not found.",
+            message:
+              "Original equipment availability not found.",
           };
         }
 
         const oldStock = oldAvailability.data()!;
-
-        function validStock(stock: {
-          available: number;
-          capacity: number;
-        }) {
-          return (
-            Number.isSafeInteger(stock.available) &&
-            Number.isSafeInteger(stock.capacity) &&
-            stock.available >= 0 &&
-            stock.capacity >= 0 &&
-            stock.available <= stock.capacity
-          );
-        }
 
         if (
           !validStock({
@@ -505,13 +566,14 @@ export async function updateReservation(
         ) {
           return {
             ok: false,
-            message: "Invalid original equipment availability.",
+            message:
+              "Invalid original equipment availability.",
           };
         }
 
-        // ============================================
-        // SAME DATE: CHANGE QUANTITY
-        // ============================================
+        // ==============================================
+        // SAME DATE: UPDATE QUANTITY
+        // ==============================================
 
         if (newDate === data.date) {
           const availableIncludingReservation =
@@ -534,6 +596,8 @@ export async function updateReservation(
           transaction.update(reservationRef, {
             quantity: newQuantity,
             updatedAt: FieldValue.serverTimestamp(),
+            updatedBy: uid,
+            updatedByRole: role,
           });
 
           return {
@@ -543,19 +607,17 @@ export async function updateReservation(
           };
         }
 
-        // ============================================
+        // ==============================================
         // DIFFERENT DATE: TRANSFER RESERVATION
-        // ============================================
+        // ==============================================
 
-        const newReservationId = createHash("sha256")
-          .update(
-            JSON.stringify([
-              uid,
-              data.equipmentId,
-              newDate,
-            ])
-          )
-          .digest("hex");
+        // Use the original worker's ID, NOT the
+        // administrator's ID.
+        const newReservationId = createReservationId(
+          originalWorkerId,
+          data.equipmentId,
+          newDate
+        );
 
         const newReservationRef = adminDb
           .collection("reservations")
@@ -576,7 +638,7 @@ export async function updateReservation(
           return {
             ok: false,
             message:
-              "You already have a reservation for this equipment on the selected date.",
+              "This worker already has a reservation for this equipment on the selected date.",
           };
         }
 
@@ -613,19 +675,20 @@ export async function updateReservation(
         const remaining =
           newStock.available - newQuantity;
 
-        // Restore stock on the original date.
+        // Restore equipment stock on the original date.
         transaction.update(oldAvailabilityRef, {
           available: oldStock.available + data.quantity,
         });
 
-        // Deduct stock from the new date.
+        // Deduct equipment stock from the new date.
         transaction.update(newAvailabilityRef, {
           available: remaining,
         });
 
-        // Create the reservation under its new deterministic ID.
+        // Create the reservation under its new ID,
+        // preserving the original worker ownership.
         transaction.set(newReservationRef, {
-          workerId: uid,
+          workerId: originalWorkerId,
           equipmentId: data.equipmentId,
           equipmentName: data.equipmentName,
           locationId: data.locationId,
@@ -635,6 +698,8 @@ export async function updateReservation(
           createdAt:
             data.createdAt ?? FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
+          updatedBy: uid,
+          updatedByRole: role,
         });
 
         // Remove the original reservation document.
