@@ -8,6 +8,7 @@ import {
   getDocFromServer,
 } from "firebase/firestore";
 import { db } from "../../lib/firebase";
+import BorrowForm from "./BorrowForm";
 
 type Location = {
   id: string;
@@ -31,6 +32,8 @@ export default function EquipmentCatalogue() {
   const [selectedType, setSelectedType] = useState("all");
   const [selectedLocation, setSelectedLocation] = useState("all");
   const [selectedDate, setSelectedDate] = useState("2027-02-01");
+
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -98,7 +101,7 @@ export default function EquipmentCatalogue() {
     return () => {
       cancelled = true;
     };
-  }, [selectedDate]);
+  }, [selectedDate, refreshVersion]);
 
   const filteredEquipment = equipment.filter((item) => {
     const matchesType =
@@ -213,6 +216,15 @@ export default function EquipmentCatalogue() {
                   {item.available} of {item.capacity} available
                 </p>
               )}
+              {item.available !== null && item.capacity !== null && (
+                <BorrowForm
+                    key={`${item.id}-${selectedDate}`}
+                    equipmentId={item.id}
+                    date={selectedDate}
+                    available={item.available}
+                    onRefresh={() => setRefreshVersion((v) => v + 1)}
+                />
+            )}
             </article>
           ))}
         </div>

@@ -6,6 +6,7 @@ import { onAuthStateChanged, signOut } from "firebase/auth";
 import { doc, getDocFromServer } from "firebase/firestore";
 import { auth, db } from "../../lib/firebase";
 import EquipmentCatalogue from "./EquipmentCatalogue";
+import MyReservations from "./MyReservations";
 
 type Role = "admin" | "worker";
 
@@ -118,7 +119,12 @@ export default function RoleDashboard({
             </h2>
 
             <p>Welcome, {name}!</p>
-            {requiredRole === "worker" && <EquipmentCatalogue />}
+            {requiredRole === "worker" && (
+                <>
+                    <EquipmentCatalogue />
+                    <MyReservations />
+                </>
+            )}
           </>
         )}
       </section>
